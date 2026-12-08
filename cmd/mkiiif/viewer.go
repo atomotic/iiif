@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"text/template"
+	"html/template"
 )
 
 var viewerTemplate = template.Must(template.New("viewer").Parse(`<!doctype html>
@@ -10,7 +10,7 @@ var viewerTemplate = template.Must(template.New("viewer").Parse(`<!doctype html>
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Triiiceratops Viewer</title>
+        <title>{{ .Title }}</title>
         <style>
             * {
                 margin: 0;
@@ -69,14 +69,14 @@ var viewerTemplate = template.Must(template.New("viewer").Parse(`<!doctype html>
             }'
         >
         </triiiceratops-viewer>
-        <script src="https://unpkg.com/triiiceratops@^1/dist/triiiceratops-element.iife.js"></script>
+        <script src="https://unpkg.com/triiiceratops@1.6.0/dist/triiiceratops-element.iife.js"></script>
     </body>
 </html>
 `))
 
-func renderViewer(manifestID string) (string, error) {
+func renderViewer(manifestID, title string) (string, error) {
 	var buf bytes.Buffer
-	err := viewerTemplate.Execute(&buf, struct{ ManifestID string }{manifestID})
+	err := viewerTemplate.Execute(&buf, struct{ ManifestID, Title string }{manifestID, title})
 	if err != nil {
 		return "", err
 	}

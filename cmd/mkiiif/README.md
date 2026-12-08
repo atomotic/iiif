@@ -25,6 +25,9 @@ mkiiif -id <id> -base <url> -title <title> -source <dir|pdf> -destination <dir> 
 | `-resolution` | `150` | DPI used when rasterizing PDF pages via `mutool` |
 | `-tiles` | `false` | Generate IIIF image tiles using `vips dzsave` |
 
+Supported images in a source directory: JPEG, PNG, WebP, TIFF. TIFF requires `-tiles`.
+With `-tiles`, images are tiled directly from the source directory, which is never modified.
+
 ## Output
 
 ```

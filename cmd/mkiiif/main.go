@@ -71,19 +71,40 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := os.MkdirAll(outDir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "Error creating output directory: %v\n", err)
-		os.Exit(1)
-	}
-
-	// If source is a PDF file, convert pages to images using mutool
-	// If source is a directory, copy images into outDir
 	info, err := os.Stat(*source)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error accessing source: %v\n", err)
 		os.Exit(1)
 	}
-	if !info.IsDir() && strings.ToLower(filepath.Ext(*source)) == ".pdf" {
+	isPDF := !info.IsDir() && strings.ToLower(filepath.Ext(*source)) == ".pdf"
+	if !isPDF && !info.IsDir() {
+		fmt.Fprintln(os.Stderr, "Error: -source must be a directory or a PDF file")
+		os.Exit(1)
+	}
+
+	if info.IsDir() && !*tiles {
+		hasTIFF, err := containsTIFF(*source)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error reading source directory: %v\n", err)
+			os.Exit(1)
+		}
+		if hasTIFF {
+			fmt.Fprintln(os.Stderr, "Error: TIFF images require -tiles")
+			os.Exit(1)
+		}
+	}
+
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "Error creating output directory: %v\n", err)
+		os.Exit(1)
+	}
+
+	// imageDir is where the images to put in the manifest are read from:
+	//   - PDF: pages are rasterized into outDir with mutool
+	//   - directory with -tiles: images are tiled straight from the source
+	//   - directory without -tiles: images are copied into outDir and served as is
+	imageDir := outDir
+	if isPDF {
 		outPattern := filepath.Join(outDir, "page-%03d.png")
 		cmd := exec.Command("mutool", "draw", "-r", fmt.Sprintf("%d", *resolution), "-F", "png", "-o", outPattern, *source)
 		cmd.Stdout = os.Stderr
@@ -92,6 +113,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error running mutool: %v\n", err)
 			os.Exit(1)
 		}
+	} else if *tiles {
+		imageDir = *source
 	} else {
 		if err := copyImages(*source, outDir); err != nil {
 			fmt.Fprintf(os.Stderr, "Error copying images: %v\n", err)
@@ -106,7 +129,7 @@ func main() {
 	}
 	manifest.Label = v3.Label{"none": {*title}}
 
-	images, err := imageinfo.ScanDirectory(outDir)
+	images, err := imageinfo.ScanDirectory(imageDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error scanning images directory: %v\n", err)
 		os.Exit(1)
@@ -146,8 +169,12 @@ func main() {
 
 			fmt.Fprintf(os.Stderr, "Tiled %s -> %s\n", filepath.Base(img.Path), tileDir)
 
-			if err := os.Remove(img.Path); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not remove original image %s: %v\n", img.Path, err)
+			// remove the intermediate image only when mkiiif created it (PDF pages);
+			// images tiled from a source directory are never touched
+			if imageDir == outDir {
+				if err := os.Remove(img.Path); err != nil {
+					fmt.Fprintf(os.Stderr, "Warning: could not remove intermediate image %s: %v\n", img.Path, err)
+				}
 			}
 
 			// remove vips-properties.xml artifact left by vips dzsave
@@ -169,7 +196,7 @@ func main() {
 	fmt.Fprintf(os.Stderr, "Manifest written to %s\n", manifestPath)
 
 	manifestURL := fmt.Sprintf("%s/%s/manifest.json", *base, sanitizedID)
-	indexHTML, err := renderViewer(manifestURL)
+	indexHTML, err := renderViewer(manifestURL, *title)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error rendering viewer: %v\n", err)
 		os.Exit(1)
@@ -237,17 +264,27 @@ func sanitizeID(id string) string {
 	return strings.Trim(unsafeIDChars.ReplaceAllString(id, "_"), "_.")
 }
 
+// containsTIFF reports whether dir holds any TIFF image.
+func containsTIFF(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && imageinfo.IsTIFF(entry.Name()) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func copyImages(srcDir, dstDir string) error {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
+		if entry.IsDir() || !imageinfo.IsImage(entry.Name()) {
 			continue
 		}
 		src := filepath.Join(srcDir, entry.Name())

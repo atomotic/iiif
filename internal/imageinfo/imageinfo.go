@@ -49,7 +49,26 @@ func GetImageInfo(path string) (*ImageInfo, error) {
 	}, nil
 }
 
-// ScanDirectory scans a directory for image files and returns their info
+// IsImage reports whether name has an image extension handled by mkiiif.
+func IsImage(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff":
+		return true
+	}
+	return false
+}
+
+// IsTIFF reports whether name has a TIFF extension. TIFF images cannot be
+// decoded by the standard library and are not displayable by browsers, so
+// they are only supported when tiling (dimensions come from vips).
+func IsTIFF(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".tif" || ext == ".tiff"
+}
+
+// ScanDirectory scans a directory for image files and returns their info,
+// sorted by file name. TIFF files are listed without decoding: their Width
+// and Height are left at zero.
 func ScanDirectory(dir string) ([]*ImageInfo, error) {
 	var images []*ImageInfo
 
@@ -59,16 +78,16 @@ func ScanDirectory(dir string) ([]*ImageInfo, error) {
 	}
 
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
+		if entry.IsDir() || !IsImage(entry.Name()) {
 			continue
 		}
 
 		path := filepath.Join(dir, entry.Name())
+		if IsTIFF(entry.Name()) {
+			images = append(images, &ImageInfo{Path: path, Format: "image/tiff"})
+			continue
+		}
+
 		info, err := GetImageInfo(path)
 		if err != nil {
 			// Skip files that can't be decoded
