@@ -24,6 +24,7 @@ func main() {
 	source := flag.String("source", "", "Path to a directory of images or a PDF file to convert")
 	destination := flag.String("destination", "", "Output directory; a subdirectory named <id> will be created inside it, containing the images and manifest.json")
 	tiles := flag.Bool("tiles", false, "Generate IIIF image tiles for each image using vips dzsave (requires vips >= 8.17.1)")
+	lossless := flag.Bool("lossless", false, "With -tiles, generate lossless PNG tiles instead of JPEG")
 	resolution := flag.Int("resolution", 150, "Resolution (DPI) used when converting PDF pages to images via mutool")
 	flag.Parse()
 
@@ -33,8 +34,13 @@ func main() {
 	}
 
 	if *id == "" || *base == "" || *title == "" || *source == "" || *destination == "" {
-		fmt.Fprintln(os.Stderr, "Usage: mkiiif -id <id> -base <url> -title <title> -source <dir|pdf> -destination <dir> [-tiles]")
+		fmt.Fprintln(os.Stderr, "Usage: mkiiif -id <id> -base <url> -title <title> -source <dir|pdf> -destination <dir> [-tiles [-lossless]]")
 		flag.PrintDefaults()
+		os.Exit(1)
+	}
+
+	if *lossless && !*tiles {
+		fmt.Fprintln(os.Stderr, "Error: -lossless requires -tiles")
 		os.Exit(1)
 	}
 
@@ -151,13 +157,17 @@ func main() {
 			// so pass only the parent URL (base/id); vips will produce base/id/name in info.json
 			vipsBaseURL := fmt.Sprintf("%s/%s", *base, sanitizedID)
 
-			width, height, thumbW, thumbH, err := tileImage(img.Path, tileDir, vipsBaseURL)
+			width, height, thumbW, thumbH, err := tileImage(img.Path, tileDir, vipsBaseURL, *lossless)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error tiling %s: %v\n", img.Path, err)
 				os.Exit(1)
 			}
 
-			bodyURL := fmt.Sprintf("%s/full/%d,%d/0/default.jpg", serviceURL, width, height)
+			ext := "jpg"
+			if *lossless {
+				ext = "png"
+			}
+			bodyURL := fmt.Sprintf("%s/full/%d,%d/0/default.%s", serviceURL, width, height, ext)
 			if err := manifest.NewItem(canvasID, name, bodyURL, []int{width, height}, serviceURL, []int{thumbW, thumbH}); err != nil {
 				fmt.Fprintf(os.Stderr, "Error adding canvas for %s: %v\n", img.Path, err)
 				os.Exit(1)
@@ -213,8 +223,14 @@ func main() {
 // and returns the image dimensions and thumbnail dimensions read from the generated info.json.
 // vips dzsave generates full/<thumbW>,<thumbH>/0/default.jpg at the lowest zoom level
 // (original dimensions divided by the largest scale factor).
-func tileImage(imagePath, tileDir, serviceURL string) (width, height, thumbW, thumbH int, err error) {
-	cmd := exec.Command("vips", "dzsave", imagePath, tileDir, "--id", serviceURL, "--layout", "iiif3")
+// With lossless, tiles are written as PNG (--suffix .png) and info.json declares
+// png as preferred format so viewers request default.png.
+func tileImage(imagePath, tileDir, serviceURL string, lossless bool) (width, height, thumbW, thumbH int, err error) {
+	args := []string{"dzsave", imagePath, tileDir, "--id", serviceURL, "--layout", "iiif3"}
+	if lossless {
+		args = append(args, "--suffix", ".png")
+	}
+	cmd := exec.Command("vips", args...)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -241,6 +257,12 @@ func tileImage(imagePath, tileDir, serviceURL string) (width, height, thumbW, th
 		return 0, 0, 0, 0, fmt.Errorf("info.json has zero dimensions")
 	}
 
+	if lossless {
+		if err := addPreferredFormat(infoPath, data, "png"); err != nil {
+			return 0, 0, 0, 0, err
+		}
+	}
+
 	maxScale := 1
 	if len(info.Tiles) > 0 {
 		for _, sf := range info.Tiles[0].ScaleFactors {
@@ -254,6 +276,26 @@ func tileImage(imagePath, tileDir, serviceURL string) (width, height, thumbW, th
 	th := (info.Height + maxScale - 1) / maxScale
 
 	return info.Width, info.Height, tw, th, nil
+}
+
+// addPreferredFormat rewrites info.json declaring format in preferredFormats
+// and extraFormats; without it IIIF viewers request jpg tiles, which a level0
+// service does not support beyond the mandatory format.
+func addPreferredFormat(infoPath string, data []byte, format string) error {
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return fmt.Errorf("parsing info.json: %w", err)
+	}
+	doc["preferredFormats"] = []string{format}
+	doc["extraFormats"] = []string{format}
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding info.json: %w", err)
+	}
+	if err := os.WriteFile(infoPath, out, 0644); err != nil {
+		return fmt.Errorf("writing info.json: %w", err)
+	}
+	return nil
 }
 
 // sanitizeID replaces any character that is not a letter, digit, hyphen, or dot with _.

@@ -3,6 +3,8 @@ package v3
 import (
 	"encoding/json"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/atomotic/iiif/internal/imageapi"
 )
@@ -52,7 +54,12 @@ func (m *Manifest) NewItem(canvasid string, label string, body string, size []in
 
 	var thumbURL string
 	if imageservice != "" && len(thumb) == 2 {
-		thumbURL = fmt.Sprintf("%s/full/%d,%d/0/default.jpg", imageservice, thumb[0], thumb[1])
+		// thumbnail uses the same image format as the body (e.g. default.png for lossless tiles)
+		ext := path.Ext(body)
+		if ext == "" {
+			ext = ".jpg"
+		}
+		thumbURL = fmt.Sprintf("%s/full/%d,%d/0/default%s", imageservice, thumb[0], thumb[1], ext)
 	} else {
 		thumbURL = body
 	}
@@ -66,7 +73,7 @@ func (m *Manifest) NewItem(canvasid string, label string, body string, size []in
 		Thumbnail: []Thumbnail{{
 			ID:     thumbURL,
 			Type:   "Image",
-			Format: "image/jpeg",
+			Format: formatFromURL(thumbURL),
 		}},
 	}
 
@@ -85,7 +92,7 @@ func (m *Manifest) NewItem(canvasid string, label string, body string, size []in
 	b := Body{
 		ID:     body,
 		Type:   "Image",
-		Format: "image/jpeg",
+		Format: formatFromURL(body),
 		Width:  size[0],
 		Height: size[1],
 	}
@@ -114,4 +121,19 @@ func NewManifest(id, base string) (*Manifest, error) {
 		ID:      fmt.Sprintf("%s/%s", base, id),
 	}
 	return &manifest, nil
+}
+
+// formatFromURL returns the media type of an image URL based on its extension,
+// defaulting to image/jpeg.
+func formatFromURL(u string) string {
+	switch strings.ToLower(path.Ext(u)) {
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".tif", ".tiff":
+		return "image/tiff"
+	default:
+		return "image/jpeg"
+	}
 }
